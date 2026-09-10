@@ -192,17 +192,19 @@ pipeline {
           INFRAPOOL_AZURE_AGENT_0.agentPut from: "vendor", to: "${WORKSPACE}"
           INFRAPOOL_AZURE_AGENT_0.agentPut from: "go.*", to: "${WORKSPACE}"
           // Add GOMODCACHE directory to infrapool allowing automated release to generate SBOMs
-          INFRAPOOL_AZURE_AGENT_0.agentPut from: "/root/go", to: "/var/lib/jenkins/"
+          // Source is /home/ec2-user/go, not /root/go: the AmznDocker orchestrator runs
+          // as ec2-user, not root, so GOPATH's default $HOME/go now resolves there.
+          INFRAPOOL_AZURE_AGENT_0.agentPut from: "/home/ec2-user/go", to: "/var/lib/jenkins/"
           // Add GOMODCACHE directory for Azure ubuntu 20.04 (can be removed after os upgrade in favor of the above line)
-          INFRAPOOL_AZURE_AGENT_0.agentPut from: "/root/go", to: "/home/jenkins/"
+          INFRAPOOL_AZURE_AGENT_0.agentPut from: "/home/ec2-user/go", to: "/home/jenkins/"
 
           // Copy the vendor directory onto ARM64 infrapool
           INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "vendor", to: "${WORKSPACE}"
           INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "go.*", to: "${WORKSPACE}"
           // Add GOMODCACHE directory to infrapool allowing automated release to generate SBOMs
-          INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "/root/go", to: "/var/lib/jenkins/"
+          INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "/home/ec2-user/go", to: "/var/lib/jenkins/"
           // Add GOMODCACHE directory for Azure ubuntu 20.04 (can be removed after os upgrade in favor of the above line)
-          INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "/root/go", to: "/home/jenkins/"
+          INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentPut from: "/home/ec2-user/go", to: "/home/jenkins/"
         }
       }
     }
