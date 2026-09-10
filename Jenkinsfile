@@ -1,6 +1,9 @@
 #!/usr/bin/env groovy
 
-@Library("product-pipelines-shared-library") _
+@Library([
+  "product-pipelines-shared-library",
+  "conjur-enterprise-sharedlib"
+]) _
 
 def productName = 'Conjur Authentication Kubernetes Client'
 def productTypeName = 'Conjur Enterprise'
@@ -28,21 +31,21 @@ if (params.MODE == "PROMOTE") {
     def scans = [:]
 
     scans["Scan main Docker image (AMD64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-authn-k8s-client:${sourceVersion}-amd64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
         arch: 'linux/amd64')
     }
     scans["Scan redhat Docker image (AMD64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-authn-k8s-client-redhat:${sourceVersion}-amd64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
         arch: 'linux/amd64')
     }
     scans["Scan helm test Docker image (AMD64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-k8s-cluster-test:${sourceVersion}-amd64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
@@ -50,21 +53,21 @@ if (params.MODE == "PROMOTE") {
     }
 
     scans["Scan main Docker image (ARM64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-authn-k8s-client:${sourceVersion}-arm64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
         arch: 'linux/arm64')
     }
     scans["Scan redhat Docker image (ARM64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-authn-k8s-client-redhat:${sourceVersion}-arm64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
         arch: 'linux/arm64')
     }
     scans["Scan helm test Docker image (ARM64 based)"] = {
-      runSecurityScans(infrapool,
+      runSecurityScans(
         image: "registry.tld/conjur-k8s-cluster-test:${sourceVersion}-arm64",
         buildMode: params.MODE,
         branch: env.BRANCH_NAME,
@@ -101,7 +104,7 @@ if (params.MODE == "PROMOTE") {
 }
 
 pipeline {
-  agent { label 'conjur-enterprise-common-agent' }
+  agent { label 'conjur-enterprise-AmznDocker' }
 
   options {
     timestamps()
@@ -169,6 +172,14 @@ pipeline {
           INFRAPOOL_AZURE_AGENT_1 = INFRAPOOL_AZURE_AGENTS[1]
           // Request ExecutorV2ARM agents for 2 hour(s)
           INFRAPOOL_EXECUTORV2ARM_AGENT_0 = getInfraPoolAgent.connected(type: "ExecutorV2ARM", quantity: 1, duration: 2)[0]
+        }
+      }
+    }
+
+    stage('Mark Workspace as Safe Git Directory') {
+      steps {
+        script {
+          sh "git config --global --add safe.directory $WORKSPACE"
         }
       }
     }
@@ -327,11 +338,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_AZURE_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_AZURE_AGENT_0,
-              image: "registry.tld/conjur-authn-k8s-client:${VERSION}-amd64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/amd64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-authn-k8s-client:${VERSION}-amd64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/amd64'],
+              INFRAPOOL_AZURE_AGENT_0)
           }
         }
         stage ("Scan main Docker image (ARM64 based)") {
@@ -339,11 +351,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_EXECUTORV2ARM_AGENT_0,
-              image: "registry.tld/conjur-authn-k8s-client:${VERSION}-arm64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/arm64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-authn-k8s-client:${VERSION}-arm64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/arm64'],
+              INFRAPOOL_EXECUTORV2ARM_AGENT_0)
           }
         }
         stage ("Scan redhat Docker image (AMD64 based)") {
@@ -351,11 +364,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_AZURE_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_AZURE_AGENT_0,
-              image: "registry.tld/conjur-authn-k8s-client-redhat:${VERSION}-amd64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/amd64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-authn-k8s-client-redhat:${VERSION}-amd64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/amd64'],
+              INFRAPOOL_AZURE_AGENT_0)
           }
         }
         stage ("Scan redhat Docker image (ARM64 based)") {
@@ -363,11 +377,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_EXECUTORV2ARM_AGENT_0,
-              image: "registry.tld/conjur-authn-k8s-client-redhat:${VERSION}-arm64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/arm64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-authn-k8s-client-redhat:${VERSION}-arm64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/arm64'],
+              INFRAPOOL_EXECUTORV2ARM_AGENT_0)
           }
         }
         stage ("Scan helm test Docker image (AMD64 based)") {
@@ -375,11 +390,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_AZURE_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_AZURE_AGENT_0,
-              image: "registry.tld/conjur-k8s-cluster-test:${VERSION}-amd64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/amd64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-k8s-cluster-test:${VERSION}-amd64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/amd64'],
+              INFRAPOOL_AZURE_AGENT_0)
           }
         }
         stage ("Scan helm test Docker image (ARM64 based)") {
@@ -387,11 +403,12 @@ pipeline {
             script {
               VERSION = INFRAPOOL_EXECUTORV2ARM_AGENT_0.agentSh(returnStdout: true, script: 'cat VERSION')
             }
-            runSecurityScans(INFRAPOOL_EXECUTORV2ARM_AGENT_0,
-              image: "registry.tld/conjur-k8s-cluster-test:${VERSION}-arm64",
-              buildMode: params.MODE,
-              branch: env.BRANCH_NAME,
-              arch: 'linux/arm64')
+            runSecurityScans(
+              [image: "registry.tld/conjur-k8s-cluster-test:${VERSION}-arm64",
+               buildMode: params.MODE,
+               branch: env.BRANCH_NAME,
+               arch: 'linux/arm64'],
+              INFRAPOOL_EXECUTORV2ARM_AGENT_0)
           }
         }
       }
