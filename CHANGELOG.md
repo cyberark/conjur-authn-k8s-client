@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Nothing should go in this section, please add to the latest unreleased version (and update the corresponding date), or add a new version.
 
+## [0.27.1] - 2026-09-16
+
+### Changed
+- Bumped helm chart versions
+
 ## [0.27.0] - 2026-06-01
 
 ### Changed
