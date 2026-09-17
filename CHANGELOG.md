@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Nothing should go in this section, please add to the latest unreleased version (and update the corresponding date), or add a new version.
 
+## [0.27.1] - 2026-09-16
+
+### Security
+- Upgraded `github.com/aws/aws-sdk-go-v2` to v1.47.0 to address Uncaught Exception vulnerabilities.
+- Pinned `golang.org/x/net` to v0.58.0 via `replace` directive to resolve CVE-2026-39821 (Improper Authentication in `x/net/idna`) and CVE-2026-33814 (Infinite loop in `x/net/http2`); package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
+- Pinned `golang.org/x/crypto` to v0.56.0 via `replace` directive to resolve multiple `ssh` package vulnerabilities: CVE-2026-39827, CVE-2026-39831, CVE-2026-46597, CVE-2026-39835, CVE-2026-56855, CVE-2026-78662 (Missing Release of Resource / Allocation Without Limits), CVE-2026-46598 (`ssh/agent`), and CVE-2026-42508 (`ssh/knownhosts`); package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
+- Pinned `github.com/labstack/echo/v4` to v4.15.4 via `replace` directive to resolve CVE-2026-55677 (Directory Traversal in middleware/pathutil); package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
+- Pinned `github.com/klauspost/compress` to v1.19.2 via `replace` directive to resolve Integer Overflow in `compress/s2`; package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
+- Upgraded system packages in `bin/test-workflow/Dockerfile` to address vulnerabilities in `libxml2`, `libattr1`, `libacl1`, `libsqlite3-0`, `perl`/`libperl5.40`, `zlib1g`, `libcups2t64`, `libglib2.0-0t64`, and `openjdk-21-jdk-headless`.
+
+### Changed
+- Upgraded Go runtime from 1.26 to 1.27.1 across all Dockerfiles and `go.mod`; Alpine base updated from 3.22 to 3.24, Debian dev image updated from Bullseye to Bookworm.
+- Bumped helm chart versions
+
 ## [0.27.0] - 2026-06-01
 
 ### Changed

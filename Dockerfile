@@ -1,4 +1,4 @@
-FROM golang:1.26 AS authenticator-client-builder
+FROM golang:1.27 AS authenticator-client-builder
 LABEL maintainer="CyberArk Software Ltd."
 
 # We don't set GOOS/GOARCH here because we want to build for the current
@@ -128,7 +128,7 @@ LABEL description="The authentication client required to expose secrets from a C
 
 # =================== CONTAINER FOR HELM TEST ===================
 
-FROM golang:1.26-alpine3.22 AS k8s-cluster-test
+FROM golang:1.27-alpine3.24 AS k8s-cluster-test
 
 COPY build_ca_certificate /usr/local/share/ca-certificates/
 RUN update-ca-certificates
