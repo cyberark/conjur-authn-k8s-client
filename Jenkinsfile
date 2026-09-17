@@ -287,7 +287,11 @@ pipeline {
               ],
               skipPublishingChecks: false
             )
-            codacy action: 'reportCoverage', filePath: "test/coverage.xml"
+            try {
+                codacy action: 'reportCoverage', filePath: "test/coverage.xml"
+            } catch (err) {
+                echo "WARNING: Codacy coverage upload failed (non-fatal): ${err.message}"
+            }
           }
         }
       }
