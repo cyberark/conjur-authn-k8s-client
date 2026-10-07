@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Upgraded Go runtime from 1.26 to 1.27.1 across all Dockerfiles and `go.mod`; Alpine base updated from 3.22 to 3.24, Debian dev image updated from Bullseye to Bookworm.
 - Bumped helm chart versions
+- Added a mechanism to ensure files/ dir exists in cluster-prep step. CNJR-15544
 
 ## [0.27.0] - 2026-06-01
 
