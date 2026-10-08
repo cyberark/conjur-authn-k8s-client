@@ -1,0 +1,32 @@
+#!/bin/bash
+
+# Verify that packaging the chart does not silently drop the files/
+# directory. get-conjur-cert.sh writes the Conjur certificate to
+# files/conjur-cert.pem by default, but files/ only ever contains a
+# .gitignore in git, and .helmignore excludes .gitignore from the
+# package - so without a tracked, non-ignored placeholder (files/.gitkeep),
+# `helm package`/`helm pull --untar` silently produces a chart with no
+# files/ directory at all, and get-conjur-cert.sh fails with
+# "No such file or directory".
+
+source ../common/utils.sh
+
+banner $BOLD "Running packaging tests for chart \"conjur-config-cluster-prep\""
+
+package_dir="$(mktemp -d)"
+trap 'rm -rf "$package_dir"' EXIT
+
+announce "Packaging chart"
+helm package . --destination "$package_dir"
+
+package_path="$(find "$package_dir" -name '*.tgz')"
+
+announce "Verifying files/ directory survives packaging"
+if tar tzf "$package_path" | grep -q '/files/\.gitkeep$'; then
+  echo "files/.gitkeep found in package - files/ directory will exist after 'helm pull --untar'"
+else
+  echo "FAIL: files/.gitkeep missing from packaged chart - the files/ directory" \
+       "will not exist after 'helm pull --untar', and get-conjur-cert.sh will" \
+       "fail to write the certificate there." >&2
+  exit 1
+fi

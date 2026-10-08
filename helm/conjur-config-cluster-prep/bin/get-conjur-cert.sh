@@ -111,6 +111,10 @@ function main() {
     echo "Saving certificate to default path of $(pwd)/$cert_filepath"
   fi
 
+  # Don't rely on the destination directory (ex. the chart's files/ dir)
+  # surviving packaging/untar - create it if it's missing.
+  mkdir -p "$(dirname "$cert_filepath")"
+
   domain_name="$(get_domain_name $conjur_url)"
   port="$(get_port $conjur_url)"
 

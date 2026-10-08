@@ -20,6 +20,7 @@ pushd helm
             ./test-lint
             ./test-schema
             ./test-unit
+            [ -x ./test-package ] && ./test-package
         popd
     done
 

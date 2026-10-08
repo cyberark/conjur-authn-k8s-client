@@ -135,7 +135,9 @@ RUN update-ca-certificates
 
 ARG TARGETARCH
 # Install packages for testing
-RUN apk add --no-cache bash bind-tools coreutils curl git ncurses openssl openssl-dev
+# -u: upgrade zlib along with the base image's existing packages to pick up
+# the fix for CVE-2026-85091 (zlib heap buffer overflow, fixed in 1.3.2-r1)
+RUN apk add -u --no-cache bash bind-tools coreutils curl git ncurses openssl openssl-dev
 
 # Install bats-core in /usr/local
 RUN curl -#L https://github.com/bats-core/bats-core/archive/master.zip | unzip - && \
