@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ## [0.27.1] - 2026-09-16
 
 ### Security
+- Upgraded Go to 1.27.3.
 - Upgraded `github.com/aws/aws-sdk-go-v2` to v1.47.0 to address Uncaught Exception vulnerabilities.
 - Pinned `golang.org/x/net` to v0.58.0 via `replace` directive to resolve CVE-2026-39821 (Improper Authentication in `x/net/idna`) and CVE-2026-33814 (Infinite loop in `x/net/http2`); package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
 - Pinned `golang.org/x/crypto` to v0.56.0 via `replace` directive to resolve multiple `ssh` package vulnerabilities: CVE-2026-39827, CVE-2026-39831, CVE-2026-46597, CVE-2026-39835, CVE-2026-56855, CVE-2026-78662 (Missing Release of Resource / Allocation Without Limits), CVE-2026-46598 (`ssh/agent`), and CVE-2026-42508 (`ssh/knownhosts`); package is a transitive dep of `oapi-codegen/runtime v1.7.0`.
