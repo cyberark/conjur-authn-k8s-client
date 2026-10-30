@@ -96,3 +96,4 @@ const CAKC080 string = "CAKC080 No application identity (host) detected in Authe
 const CAKC081 string = "CAKC081 'DEBUG'/'conjur.org/debug-logging' is deprecated. Use 'LOG_LEVEL'/'conjur.org/log-level'='debug' instead."
 const CAKC082 string = "CAKC082 Compliance with FIPS 140-3 is not enabled"
 const CAKC083 string = "CAKC083 Invalid URL format: %s"
+const CAKC084 string = "CAKC084 Atomic write of the access token file is not possible, falling back to a direct write"

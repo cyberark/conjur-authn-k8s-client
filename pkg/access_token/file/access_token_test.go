@@ -1,14 +1,20 @@
 package file
 
 import (
+	"bytes"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sync"
+	"sync/atomic"
+	"syscall"
 	"testing"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/access_token"
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type ProxyHandlerTokenFile struct {
@@ -151,5 +157,359 @@ func TestAccessTokenFile(t *testing.T) {
 				assert.EqualError(t, err, log.CAKC006)
 			})
 		})
+	})
+}
+
+func listDir(t *testing.T, dir string) []string {
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	names := []string{}
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+func stubRename(t *testing.T, fn func(oldpath, newpath string) error) {
+	orig := renameFile
+	renameFile = fn
+	t.Cleanup(func() { renameFile = orig })
+}
+
+func TestAccessTokenFileAtomicWrite(t *testing.T) {
+	t.Run("Concurrent readers never see empty, short or mixed content", func(t *testing.T) {
+		const size = 256 * 1024
+		const minWrites = 200
+		const maxWrites = 5000
+		const minReads = 50
+		const readers = 4
+		path := filepath.Join(t.TempDir(), "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write(bytes.Repeat([]byte{'a'}, size)))
+
+		done := make(chan struct{})
+		var wg sync.WaitGroup
+		var reads int64
+		var bad string
+		var badMu sync.Mutex
+		for r := 0; r < readers; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for {
+					select {
+					case <-done:
+						return
+					default:
+					}
+					data, err := os.ReadFile(path)
+					atomic.AddInt64(&reads, 1)
+					problem := ""
+					switch {
+					case err != nil:
+						problem = err.Error()
+					case len(data) != size:
+						problem = "unexpected length"
+					case !bytes.Equal(data, bytes.Repeat(data[:1], size)):
+						problem = "mixed content"
+					}
+					if problem != "" {
+						badMu.Lock()
+						bad = problem
+						badMu.Unlock()
+						return
+					}
+				}
+			}()
+		}
+
+		// Keep writing until the readers have overlapped with enough writes,
+		// so the test cannot pass without the readers actually running.
+		for i := 0; i < maxWrites && (i < minWrites || atomic.LoadInt64(&reads) < minReads); i++ {
+			require.NoError(t, accessToken.Write(bytes.Repeat([]byte{byte('a' + i%26)}, size)))
+			badMu.Lock()
+			stop := bad != ""
+			badMu.Unlock()
+			if stop {
+				break
+			}
+		}
+		close(done)
+		wg.Wait()
+		assert.Empty(t, bad)
+		assert.GreaterOrEqual(t, atomic.LoadInt64(&reads), int64(minReads))
+	})
+
+	t.Run("Failed write keeps previous content and leaves no temp file", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("old")))
+
+		stubRename(t, func(oldpath, newpath string) error { return errors.New("boom") })
+
+		err := accessToken.Write([]byte("new"))
+		assert.EqualError(t, err, log.CAKC003)
+
+		data, err := os.ReadFile(path)
+		assert.NoError(t, err)
+		assert.Equal(t, "old", string(data))
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Creates the file with mode 0644 and creates the parent directory", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "a", "b", "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("data")))
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0644), info.Mode().Perm())
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "data", string(data))
+	})
+
+	t.Run("No temp files are left after success", func(t *testing.T) {
+		dir := t.TempDir()
+		accessToken, _ := NewAccessToken(filepath.Join(dir, "token"))
+		for i := 0; i < 3; i++ {
+			require.NoError(t, accessToken.Write([]byte{byte('a' + i)}))
+		}
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Falls back to a direct write when rename is not possible", func(t *testing.T) {
+		for _, errno := range []syscall.Errno{syscall.EBUSY, syscall.EXDEV, syscall.EPERM, syscall.EACCES} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "token")
+			accessToken, _ := NewAccessToken(path)
+			require.NoError(t, accessToken.Write([]byte("old")))
+
+			stubRename(t, func(oldpath, newpath string) error {
+				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
+			})
+
+			assert.NoError(t, accessToken.Write([]byte("new")), errno.Error())
+			data, _ := os.ReadFile(path)
+			assert.Equal(t, "new", string(data), errno.Error())
+			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
+		}
+	})
+
+	t.Run("Falls back to a direct write when the directory is not writable", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("directory permissions are not enforced for root")
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
+		require.NoError(t, os.Chmod(dir, 0555))
+		t.Cleanup(func() { os.Chmod(dir, 0755) })
+
+		accessToken, _ := NewAccessToken(path)
+		assert.NoError(t, accessToken.Write([]byte("new")))
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "new", string(data))
+	})
+
+	t.Run("Replaces the symlink target and keeps the symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target")
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.WriteFile(target, []byte("old"), 0644))
+		require.NoError(t, os.Symlink(target, link))
+
+		accessToken, _ := NewAccessToken(link)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		fi, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+		data, _ := os.ReadFile(target)
+		assert.Equal(t, "new", string(data))
+	})
+}
+
+func stubCreateTemp(t *testing.T, fn func(dir, pattern string) (*os.File, error)) {
+	orig := createTemp
+	createTemp = fn
+	t.Cleanup(func() { createTemp = orig })
+}
+
+func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
+	t.Run("Keeps the mode of an existing file", func(t *testing.T) {
+		for _, mode := range []os.FileMode{0600, 0640, 0644} {
+			path := filepath.Join(t.TempDir(), "token")
+			require.NoError(t, os.WriteFile(path, []byte("old"), mode))
+			require.NoError(t, os.Chmod(path, mode))
+
+			accessToken, _ := NewAccessToken(path)
+			require.NoError(t, accessToken.Write([]byte("new")))
+
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, mode, info.Mode().Perm())
+			data, _ := os.ReadFile(path)
+			assert.Equal(t, "new", string(data))
+		}
+	})
+
+	t.Run("Keeps the mode of an existing file when falling back to a direct write", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
+		stubRename(t, func(oldpath, newpath string) error { return syscall.EXDEV })
+
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0600), info.Mode().Perm())
+	})
+
+	t.Run("Writes through a dangling absolute symlink and keeps the symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target")
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink(target, link))
+
+		accessToken, _ := NewAccessToken(link)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		fi, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+		data, err := os.ReadFile(target)
+		require.NoError(t, err)
+		assert.Equal(t, "new", string(data))
+		assert.Equal(t, []string{"link", "target"}, listDir(t, dir))
+	})
+
+	t.Run("Writes through a dangling relative symlink and keeps the symlink", func(t *testing.T) {
+		dir := t.TempDir()
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink("target", link))
+
+		accessToken, _ := NewAccessToken(link)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		fi, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+		data, err := os.ReadFile(filepath.Join(dir, "target"))
+		require.NoError(t, err)
+		assert.Equal(t, "new", string(data))
+	})
+
+	t.Run("Writes through a relative symlink to an existing file", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "target"), []byte("old"), 0644))
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.Symlink("target", link))
+
+		accessToken, _ := NewAccessToken(link)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		fi, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+		data, _ := os.ReadFile(filepath.Join(dir, "target"))
+		assert.Equal(t, "new", string(data))
+	})
+
+	t.Run("Terminates on a symlink loop by replacing the link", func(t *testing.T) {
+		dir := t.TempDir()
+		a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+		require.NoError(t, os.Symlink(b, a))
+		require.NoError(t, os.Symlink(a, b))
+
+		accessToken, _ := NewAccessToken(a)
+		require.NoError(t, accessToken.Write([]byte("new")))
+		data, err := os.ReadFile(a)
+		require.NoError(t, err)
+		assert.Equal(t, "new", string(data))
+	})
+
+	t.Run("Writes to a bare filename in the working directory", func(t *testing.T) {
+		dir := t.TempDir()
+		wd, err := os.Getwd()
+		require.NoError(t, err)
+		require.NoError(t, os.Chdir(dir))
+		t.Cleanup(func() { os.Chdir(wd) })
+
+		accessToken, _ := NewAccessToken("token")
+		require.NoError(t, accessToken.Write([]byte("data")))
+
+		data, err := os.ReadFile(filepath.Join(dir, "token"))
+		require.NoError(t, err)
+		assert.Equal(t, "data", string(data))
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Falls back to a direct write when the temp file cannot be created", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("old")))
+
+		stubCreateTemp(t, func(dir, pattern string) (*os.File, error) {
+			return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.EACCES}
+		})
+
+		require.NoError(t, accessToken.Write([]byte("new")))
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "new", string(data))
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Returns an error when the fallback write itself fails", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		require.NoError(t, os.Mkdir(path, 0755)) // a directory cannot be written as a file
+		stubCreateTemp(t, func(dir, pattern string) (*os.File, error) {
+			return nil, errors.New("no temp files")
+		})
+
+		accessToken, _ := NewAccessToken(path)
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003)
+	})
+
+	t.Run("Removes the temp file and keeps the old content when writing the temp file fails", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("old")))
+
+		stubCreateTemp(t, func(dir, pattern string) (*os.File, error) {
+			f, err := os.CreateTemp(dir, pattern)
+			if err != nil {
+				return nil, err
+			}
+			f.Close() // writes to a closed file fail
+			return f, nil
+		})
+
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003)
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "old", string(data))
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Does not fall back on rename errors that are not about rename support", func(t *testing.T) {
+		for _, errno := range []syscall.Errno{syscall.ENOSPC, syscall.EROFS, syscall.EISDIR} {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "token")
+			accessToken, _ := NewAccessToken(path)
+			require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
+
+			stubRename(t, func(oldpath, newpath string) error {
+				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
+			})
+
+			assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003, errno.Error())
+			data, _ := os.ReadFile(path)
+			assert.Equal(t, "old", string(data), errno.Error())
+			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
+		}
 	})
 }

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Nothing should go in this section, please add to the latest unreleased version (and update the corresponding date), or add a new version.
 
-## [0.27.1] - 2026-09-16
+## [0.27.1] - 2026-11-02
 
 ### Security
 - Upgraded Go to 1.27.3.
@@ -24,6 +24,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Upgraded Go runtime from 1.26 to 1.27.1 across all Dockerfiles and `go.mod`; Alpine base updated from 3.22 to 3.24, Debian dev image updated from Bullseye to Bookworm.
 - Bumped helm chart versions
 - Added a mechanism to ensure files/ dir exists in cluster-prep step. CNJR-15544
+- The access token file is now written atomically (temp file + rename in the same directory, falling back to a direct write where rename is not possible, e.g. a single-file volume mount), so readers never see a partially written token. The mode of an existing token file is preserved, and a symlink (including a dangling one) is left in place. The new file is owned by the user running the client. Readers must open the token file by path or mount its directory: a reader that holds the file open, or mounts only that file (e.g. a Kubernetes `subPath`), keeps seeing the old file after a rewrite. CNJR-15661
 
 ## [0.27.0] - 2026-06-01
 

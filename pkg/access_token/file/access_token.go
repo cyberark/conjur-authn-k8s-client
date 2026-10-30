@@ -1,8 +1,10 @@
 package file
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
 )
@@ -27,6 +29,12 @@ func (token AccessToken) Read() ([]byte, error) {
 	return token.Data, nil
 }
 
+// Injectable for tests only.
+var (
+	createTemp = os.CreateTemp
+	renameFile = os.Rename
+)
+
 func (token *AccessToken) Write(Data []byte) (err error) {
 	if Data == nil {
 		return log.RecordedError(log.CAKC005)
@@ -44,13 +52,106 @@ func (token *AccessToken) Write(Data []byte) (err error) {
 		}
 	}
 
-	err = os.WriteFile(token.FilePath, token.Data, 0644)
+	err = writeFileAtomic(token.FilePath, token.Data, 0644)
 	if err != nil {
 		// Do not specify the file path in the error message for security reasons
 		return log.RecordedError(log.CAKC003)
 	}
 
 	return nil
+}
+
+// writeFileAtomic writes data to a temp file in the same directory as path and
+// renames it over path, so concurrent readers see either the old or the new
+// content, never an empty or partial file.
+//
+// If path is an existing symlink (including a dangling one), the symlink
+// target is replaced and the link is left in place.
+//
+// If path already exists as a regular file, its permission bits are kept, so
+// a file pre-created with a stricter mode (e.g. 0600) is not widened. perm is
+// only used when the file does not exist yet. The owner of the file is not
+// preserved: the new file is owned by the user running the client.
+//
+// The temp file is deliberately not fsynced: the token is regenerated every
+// few minutes and normally lives on tmpfs, so durability across a crash is
+// not needed.
+//
+// If the atomic path cannot be used (the directory is not writable, or rename
+// onto the path is not possible, e.g. a single-file subPath volume mount), it
+// falls back to a plain, non-atomic os.WriteFile.
+func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+	path = resolveSymlink(path)
+	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		perm = info.Mode().Perm()
+	}
+
+	dir, base := filepath.Split(path)
+	if dir == "" {
+		dir = "."
+	}
+	tmp, err := createTemp(dir, "."+base+".tmp-")
+	if err != nil {
+		log.Debug(log.CAKC084)
+		return os.WriteFile(path, data, perm)
+	}
+	tmpName := tmp.Name()
+
+	cleanup := func() {
+		tmp.Close()
+		os.Remove(tmpName)
+	}
+
+	if _, err = tmp.Write(data); err != nil {
+		cleanup()
+		return err
+	}
+	if err = tmp.Chmod(perm); err != nil {
+		cleanup()
+		return err
+	}
+	if err = tmp.Close(); err != nil {
+		os.Remove(tmpName)
+		return err
+	}
+
+	if err = renameFile(tmpName, path); err != nil {
+		os.Remove(tmpName)
+		if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EXDEV) ||
+			errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+			log.Debug(log.CAKC084)
+			return os.WriteFile(path, data, perm)
+		}
+		return err
+	}
+
+	return nil
+}
+
+// resolveSymlink returns the file that path ultimately points to. Unlike
+// filepath.EvalSymlinks it also resolves a dangling symlink to its (not yet
+// existing) target, so that the link is not replaced by a regular file.
+func resolveSymlink(path string) string {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return resolved
+	}
+	// EvalSymlinks failed: either path does not exist, or it is a dangling
+	// symlink. Follow the links manually, with a bound against loops.
+	for i := 0; i < 40; i++ {
+		info, err := os.Lstat(path)
+		if err != nil || info.Mode()&os.ModeSymlink == 0 {
+			return path
+		}
+		target, err := os.Readlink(path)
+		if err != nil {
+			return path
+		}
+		if !filepath.IsAbs(target) {
+			target = filepath.Join(filepath.Dir(path), target)
+		}
+		path = target
+	}
+	return path
 }
 
 func (token *AccessToken) Delete() (err error) {
