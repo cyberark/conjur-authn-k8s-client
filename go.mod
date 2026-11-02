@@ -32,7 +32,7 @@ require (
 	github.com/bgentry/go-netrc v0.0.0-20140422174119-9fd32a8b3d3d // indirect
 	github.com/cespare/xxhash/v2 v2.3.0 // indirect
 	github.com/danieljoos/wincred v1.2.3 // indirect
-	github.com/go-jose/go-jose/v4 v4.1.5 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.6 // indirect
 	github.com/go-logr/logr v1.4.3 // indirect
 	github.com/go-logr/stdr v1.2.2 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
@@ -68,6 +68,7 @@ replace github.com/cyberark/conjur-api-go => github.com/cyberark/conjur-api-go l
 // override the vulnerable versions it requires so go mod tidy cannot downgrade them.
 // Note: replace directives in conjur-api-go do not propagate here; we need our own.
 replace (
+	github.com/go-jose/go-jose/v4 => github.com/go-jose/go-jose/v4 v4.1.6
 	github.com/klauspost/compress => github.com/klauspost/compress v1.19.2
 	github.com/labstack/echo/v4 => github.com/labstack/echo/v4 v4.15.4
 	golang.org/x/crypto => golang.org/x/crypto v0.56.0
