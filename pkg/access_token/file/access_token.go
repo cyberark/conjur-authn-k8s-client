@@ -2,8 +2,10 @@ package file
 
 import (
 	"errors"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
+	"strconv"
 	"syscall"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
@@ -30,14 +32,14 @@ func (token AccessToken) Read() ([]byte, error) {
 }
 
 func (token *AccessToken) Write(Data []byte) error {
-	return token.write(Data, os.CreateTemp, os.Rename)
+	return token.write(Data, createTempFile, os.Rename)
 }
 
 // write implements Write with the temp file creation and rename operations
 // injected, so tests can fake them without shared state.
 func (token *AccessToken) write(
 	Data []byte,
-	createTemp func(dir, pattern string) (*os.File, error),
+	createTemp func(dir, pattern string, perm os.FileMode) (*os.File, error),
 	renameFile func(oldpath, newpath string) error,
 ) error {
 	if Data == nil {
@@ -75,8 +77,10 @@ func (token *AccessToken) write(
 // is changed, matching os.WriteFile.
 //
 // If path already exists as a regular file, its permission bits are kept, so
-// a file pre-created with a stricter mode (e.g. 0600) is not widened. perm is
-// only used when the file does not exist yet. The owner of the file is not
+// a file pre-created with a stricter mode (e.g. 0600) is not widened. For a
+// new file the mode is perm filtered by the umask, exactly as os.WriteFile. A
+// non-regular existing target (e.g. a device or fifo) keeps the os.WriteFile
+// behaviour and is written with perm. The owner of the file is not
 // preserved: the new file is owned by the user running the client.
 //
 // The temp file is deliberately not fsynced: the token is regenerated every
@@ -90,14 +94,16 @@ func writeFileAtomic(
 	path string,
 	data []byte,
 	perm os.FileMode,
-	createTemp func(dir, pattern string) (*os.File, error),
+	createTemp func(dir, pattern string, perm os.FileMode) (*os.File, error),
 	renameFile func(oldpath, newpath string) error,
 ) error {
 	path, err := resolveSymlink(path)
 	if err != nil {
 		return err
 	}
+	existing := false
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
+		existing = true
 		perm = info.Mode().Perm()
 	}
 
@@ -105,7 +111,7 @@ func writeFileAtomic(
 	if dir == "" {
 		dir = "."
 	}
-	tmp, err := createTemp(dir, "."+base+".tmp-")
+	tmp, err := createTemp(dir, "."+base+".tmp-", perm)
 	if err != nil {
 		log.Debug(log.CAKC084)
 		return os.WriteFile(path, data, perm)
@@ -121,9 +127,12 @@ func writeFileAtomic(
 		cleanup()
 		return err
 	}
-	if err = tmp.Chmod(perm); err != nil {
-		cleanup()
-		return err
+	if existing {
+		// Copy the mode exactly, regardless of the umask.
+		if err = tmp.Chmod(perm); err != nil {
+			cleanup()
+			return err
+		}
 	}
 	if err = tmp.Close(); err != nil {
 		os.Remove(tmpName)
@@ -141,6 +150,22 @@ func writeFileAtomic(
 	}
 
 	return nil
+}
+
+// createTempFile is like os.CreateTemp but creates the file with perm, so the
+// kernel applies the umask to it. O_EXCL guarantees a pre-planted file or
+// symlink is never opened. The perm parameter is part of the seam (rather than
+// a closure) because writeFileAtomic only knows the mode after stat'ing the
+// target.
+func createTempFile(dir, pattern string, perm os.FileMode) (*os.File, error) {
+	for try := 0; ; try++ {
+		name := filepath.Join(dir, pattern+strconv.FormatUint(uint64(rand.Uint32()), 10))
+		f, err := os.OpenFile(name, os.O_RDWR|os.O_CREATE|os.O_EXCL, perm)
+		if os.IsExist(err) && try < 10000 {
+			continue
+		}
+		return f, err
+	}
 }
 
 // maxSymlinkHops bounds how many symlinks are followed before giving up.

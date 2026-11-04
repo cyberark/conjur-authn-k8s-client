@@ -246,7 +246,7 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 
 		fakeRename := func(oldpath, newpath string) error { return errors.New("boom") }
 
-		err := accessToken.write([]byte("new"), os.CreateTemp, fakeRename)
+		err := accessToken.write([]byte("new"), createTempFile, fakeRename)
 		assert.EqualError(t, err, log.CAKC003)
 
 		data, err := os.ReadFile(path)
@@ -256,7 +256,8 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 	})
 
 	t.Run("Creates the file with mode 0644 and creates the parent directory", func(t *testing.T) {
-		t.Parallel()
+		// Not parallel: the umask is process-global.
+		setUmask(t, 0o022)
 		path := filepath.Join(t.TempDir(), "a", "b", "token")
 		accessToken, _ := NewAccessToken(path)
 		require.NoError(t, accessToken.Write([]byte("data")))
@@ -290,7 +291,7 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
 			}
 
-			assert.NoError(t, accessToken.write([]byte("new"), os.CreateTemp, fakeRename), errno.Error())
+			assert.NoError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), errno.Error())
 			data, _ := os.ReadFile(path)
 			assert.Equal(t, "new", string(data), errno.Error())
 			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
@@ -360,7 +361,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		fakeRename := func(oldpath, newpath string) error { return syscall.EXDEV }
 
 		accessToken, _ := NewAccessToken(path)
-		require.NoError(t, accessToken.write([]byte("new"), os.CreateTemp, fakeRename))
+		require.NoError(t, accessToken.write([]byte("new"), createTempFile, fakeRename))
 
 		info, err := os.Stat(path)
 		require.NoError(t, err)
@@ -455,7 +456,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		accessToken, _ := NewAccessToken(path)
 		require.NoError(t, accessToken.Write([]byte("old")))
 
-		fakeCreateTemp := func(dir, pattern string) (*os.File, error) {
+		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
 			return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.EACCES}
 		}
 
@@ -470,7 +471,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		dir := t.TempDir()
 		path := filepath.Join(dir, "token")
 		require.NoError(t, os.Mkdir(path, 0755)) // a directory cannot be written as a file
-		fakeCreateTemp := func(dir, pattern string) (*os.File, error) {
+		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
 			return nil, errors.New("no temp files")
 		}
 
@@ -485,8 +486,8 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		accessToken, _ := NewAccessToken(path)
 		require.NoError(t, accessToken.Write([]byte("old")))
 
-		fakeCreateTemp := func(dir, pattern string) (*os.File, error) {
-			f, err := os.CreateTemp(dir, pattern)
+		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
+			f, err := createTempFile(dir, pattern, perm)
 			if err != nil {
 				return nil, err
 			}
@@ -512,7 +513,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
 			}
 
-			assert.EqualError(t, accessToken.write([]byte("new"), os.CreateTemp, fakeRename), log.CAKC003, errno.Error())
+			assert.EqualError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), log.CAKC003, errno.Error())
 			data, _ := os.ReadFile(path)
 			assert.Equal(t, "old", string(data), errno.Error())
 			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
@@ -536,5 +537,49 @@ func TestAccessTokenFileBareFilename(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "data", string(data))
 		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+}
+
+// setUmask sets the process-global umask for the test. Tests using it must not
+// be parallel.
+func setUmask(t *testing.T, mask int) {
+	t.Helper()
+	old := syscall.Umask(mask)
+	t.Cleanup(func() { syscall.Umask(old) })
+}
+
+// TestAccessTokenFileUmask is deliberately not parallel (see setUmask).
+func TestAccessTokenFileUmask(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		umask int
+		want  os.FileMode
+	}{
+		{"umask 077 gives 0600", 0o077, 0600},
+		{"umask 022 gives 0644", 0o022, 0644},
+	} {
+		t.Run("New file: "+tc.name, func(t *testing.T) {
+			setUmask(t, tc.umask)
+			path := filepath.Join(t.TempDir(), "token")
+			accessToken, _ := NewAccessToken(path)
+			require.NoError(t, accessToken.Write([]byte("data")))
+
+			info, err := os.Stat(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, info.Mode().Perm())
+		})
+	}
+
+	t.Run("Existing 0644 file keeps its mode under umask 077", func(t *testing.T) {
+		setUmask(t, 0o077)
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
+		require.NoError(t, os.Chmod(path, 0644))
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0644), info.Mode().Perm())
 	})
 }
