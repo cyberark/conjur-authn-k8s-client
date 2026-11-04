@@ -29,13 +29,17 @@ func (token AccessToken) Read() ([]byte, error) {
 	return token.Data, nil
 }
 
-// Injectable for tests only.
-var (
-	createTemp = os.CreateTemp
-	renameFile = os.Rename
-)
+func (token *AccessToken) Write(Data []byte) error {
+	return token.write(Data, os.CreateTemp, os.Rename)
+}
 
-func (token *AccessToken) Write(Data []byte) (err error) {
+// write implements Write with the temp file creation and rename operations
+// injected, so tests can fake them without shared state.
+func (token *AccessToken) write(
+	Data []byte,
+	createTemp func(dir, pattern string) (*os.File, error),
+	renameFile func(oldpath, newpath string) error,
+) error {
 	if Data == nil {
 		return log.RecordedError(log.CAKC005)
 	}
@@ -52,7 +56,7 @@ func (token *AccessToken) Write(Data []byte) (err error) {
 		}
 	}
 
-	err = writeFileAtomic(token.FilePath, token.Data, 0644)
+	err := writeFileAtomic(token.FilePath, token.Data, 0644, createTemp, renameFile)
 	if err != nil {
 		// Do not specify the file path in the error message for security reasons
 		return log.RecordedError(log.CAKC003)
@@ -80,7 +84,13 @@ func (token *AccessToken) Write(Data []byte) (err error) {
 // If the atomic path cannot be used (the directory is not writable, or rename
 // onto the path is not possible, e.g. a single-file subPath volume mount), it
 // falls back to a plain, non-atomic os.WriteFile.
-func writeFileAtomic(path string, data []byte, perm os.FileMode) error {
+func writeFileAtomic(
+	path string,
+	data []byte,
+	perm os.FileMode,
+	createTemp func(dir, pattern string) (*os.File, error),
+	renameFile func(oldpath, newpath string) error,
+) error {
 	path = resolveSymlink(path)
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		perm = info.Mode().Perm()
