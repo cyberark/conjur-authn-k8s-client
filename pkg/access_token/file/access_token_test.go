@@ -420,7 +420,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		assert.Equal(t, "new", string(data))
 	})
 
-	t.Run("Terminates on a symlink loop by replacing the link", func(t *testing.T) {
+	t.Run("Fails on a symlink loop and leaves the links untouched", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
@@ -428,10 +428,24 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		require.NoError(t, os.Symlink(a, b))
 
 		accessToken, _ := NewAccessToken(a)
-		require.NoError(t, accessToken.Write([]byte("new")))
-		data, err := os.ReadFile(a)
-		require.NoError(t, err)
-		assert.Equal(t, "new", string(data))
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003)
+		for _, p := range []string{a, b} {
+			fi, err := os.Lstat(p)
+			require.NoError(t, err)
+			assert.NotZero(t, fi.Mode()&os.ModeSymlink)
+		}
+		assert.Equal(t, []string{"a", "b"}, listDir(t, dir))
+	})
+
+	t.Run("resolveSymlink reports ELOOP on a symlink loop", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		a, b := filepath.Join(dir, "a"), filepath.Join(dir, "b")
+		require.NoError(t, os.Symlink(b, a))
+		require.NoError(t, os.Symlink(a, b))
+
+		_, err := resolveSymlink(a)
+		assert.True(t, errors.Is(err, syscall.ELOOP))
 	})
 
 	t.Run("Falls back to a direct write when the temp file cannot be created", func(t *testing.T) {

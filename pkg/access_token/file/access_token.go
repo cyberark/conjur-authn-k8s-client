@@ -70,7 +70,9 @@ func (token *AccessToken) write(
 // content, never an empty or partial file.
 //
 // If path is an existing symlink (including a dangling one), the symlink
-// target is replaced and the link is left in place.
+// target is replaced and the link is left in place. The link itself is never
+// replaced: if the symlink chain loops (ELOOP) an error is returned and nothing
+// is changed, matching os.WriteFile.
 //
 // If path already exists as a regular file, its permission bits are kept, so
 // a file pre-created with a stricter mode (e.g. 0600) is not widened. perm is
@@ -91,7 +93,10 @@ func writeFileAtomic(
 	createTemp func(dir, pattern string) (*os.File, error),
 	renameFile func(oldpath, newpath string) error,
 ) error {
-	path = resolveSymlink(path)
+	path, err := resolveSymlink(path)
+	if err != nil {
+		return err
+	}
 	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
 		perm = info.Mode().Perm()
 	}
@@ -138,30 +143,34 @@ func writeFileAtomic(
 	return nil
 }
 
+// maxSymlinkHops bounds how many symlinks are followed before giving up.
+const maxSymlinkHops = 40
+
 // resolveSymlink returns the file that path ultimately points to. Unlike
 // filepath.EvalSymlinks it also resolves a dangling symlink to its (not yet
-// existing) target, so that the link is not replaced by a regular file.
-func resolveSymlink(path string) string {
+// existing) target, so that the link is not replaced by a regular file. If
+// the chain of links does not end within maxSymlinkHops it returns ELOOP.
+func resolveSymlink(path string) (string, error) {
 	if resolved, err := filepath.EvalSymlinks(path); err == nil {
-		return resolved
+		return resolved, nil
 	}
 	// EvalSymlinks failed: either path does not exist, or it is a dangling
 	// symlink. Follow the links manually, with a bound against loops.
-	for i := 0; i < 40; i++ {
+	for i := 0; i < maxSymlinkHops; i++ {
 		info, err := os.Lstat(path)
 		if err != nil || info.Mode()&os.ModeSymlink == 0 {
-			return path
+			return path, nil
 		}
 		target, err := os.Readlink(path)
 		if err != nil {
-			return path
+			return path, nil
 		}
 		if !filepath.IsAbs(target) {
 			target = filepath.Join(filepath.Dir(path), target)
 		}
 		path = target
 	}
-	return path
+	return path, &os.PathError{Op: "open", Path: path, Err: syscall.ELOOP}
 }
 
 func (token *AccessToken) Delete() (err error) {
