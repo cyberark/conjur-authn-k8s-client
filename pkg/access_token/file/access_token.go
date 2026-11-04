@@ -80,8 +80,10 @@ func (token *AccessToken) write(
 // a file pre-created with a stricter mode (e.g. 0600) is not widened. For a
 // new file the mode is perm filtered by the umask, exactly as os.WriteFile. A
 // non-regular existing target (e.g. a device or fifo) keeps the os.WriteFile
-// behaviour and is written with perm. The owner of the file is not
-// preserved: the new file is owned by the user running the client.
+// behaviour and is written with perm. The rewrite
+// replaces the inode: hard links to the token file, ACLs and extended
+// attributes are not preserved, and the new file is owned by the user running
+// the client.
 //
 // The temp file is deliberately not fsynced: the token is regenerated every
 // few minutes and normally lives on tmpfs, so durability across a crash is

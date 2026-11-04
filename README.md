@@ -53,7 +53,7 @@ The client's process logs its flow to `stdout` and `stderr`.
 
 1. Client goes through login by presenting certificate signing request (CSR) -> Server (authn-k8s or authn-jwt running inside Secrets Manager) injects signed client certificate out of band into requesting pod
 1. Client picks up signed client certificate, deletes it from disk and uses to authenticator via mutual TLS -> Server responds with auth token (retrieved via authn-local) encrypted with the public key of the client.
-1. Client decrypts the auth token and writes it to to the shared memory volume (`/run/conjur/access-token`). The file is written atomically (temp file + rename in the same directory), so readers never see a partially written token. Mount the `/run/conjur` directory in reader containers (not the single file, e.g. via `subPath`) and open the file by path on each read, since the rewrite replaces the file.
+1. Client decrypts the auth token and writes it to to the shared memory volume (`/run/conjur/access-token`). The file is written atomically (temp file + rename in the same directory), so readers never see a partially written token. Mount the `/run/conjur` directory in reader containers (not the single file, e.g. via `subPath`) and open the file by path on each read, since the rewrite replaces the file. Because the rewrite replaces the file, hard links to it, ACLs and extended attributes are not preserved.
 1. Client proceeds to authenticate time and time again
 
 ## Running Authenticator Client with a Non-Default User ID in Kubernetes
