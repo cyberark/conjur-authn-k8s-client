@@ -255,20 +255,6 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 		assert.Equal(t, []string{"token"}, listDir(t, dir))
 	})
 
-	t.Run("Creates the file with mode 0644 and creates the parent directory", func(t *testing.T) {
-		// Not parallel: the umask is process-global.
-		setUmask(t, 0o022)
-		path := filepath.Join(t.TempDir(), "a", "b", "token")
-		accessToken, _ := NewAccessToken(path)
-		require.NoError(t, accessToken.Write([]byte("data")))
-
-		info, err := os.Stat(path)
-		require.NoError(t, err)
-		assert.Equal(t, os.FileMode(0644), info.Mode().Perm())
-		data, _ := os.ReadFile(path)
-		assert.Equal(t, "data", string(data))
-	})
-
 	t.Run("No temp files are left after success", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()

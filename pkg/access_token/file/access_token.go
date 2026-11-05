@@ -144,9 +144,7 @@ func writeFileAtomic(
 
 // createTempFile is like os.CreateTemp but creates the file with perm, so the
 // kernel applies the umask to it. O_EXCL guarantees a pre-planted file or
-// symlink is never opened. The perm parameter is part of the seam (rather than
-// a closure) because writeFileAtomic only knows the mode after stat'ing the
-// target.
+// symlink is never opened.
 func createTempFile(dir, pattern string, perm os.FileMode) (*os.File, error) {
 	for try := 0; ; try++ {
 		name := filepath.Join(dir, pattern+strconv.FormatUint(uint64(rand.Uint32()), 10))
