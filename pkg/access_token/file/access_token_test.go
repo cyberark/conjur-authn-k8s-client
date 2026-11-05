@@ -336,24 +336,6 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 
 func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 	t.Parallel()
-	t.Run("Keeps the mode of an existing file", func(t *testing.T) {
-		t.Parallel()
-		for _, mode := range []os.FileMode{0600, 0640, 0644} {
-			path := filepath.Join(t.TempDir(), "token")
-			require.NoError(t, os.WriteFile(path, []byte("old"), mode))
-			require.NoError(t, os.Chmod(path, mode))
-
-			accessToken, _ := NewAccessToken(path)
-			require.NoError(t, accessToken.Write([]byte("new")))
-
-			info, err := os.Stat(path)
-			require.NoError(t, err)
-			assert.Equal(t, mode, info.Mode().Perm())
-			data, _ := os.ReadFile(path)
-			assert.Equal(t, "new", string(data))
-		}
-	})
-
 	t.Run("Keeps the mode of an existing file when falling back to a direct write", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "token")
@@ -570,11 +552,13 @@ func TestAccessTokenFileUmask(t *testing.T) {
 		})
 	}
 
-	t.Run("Existing 0644 file keeps its mode under umask 077", func(t *testing.T) {
-		setUmask(t, 0o077)
+	// Known difference from os.WriteFile, which leaves the mode of an existing
+	// file alone: the rewrite replaces the file, so it gets the new-file mode.
+	t.Run("Mode of an existing file is not preserved", func(t *testing.T) {
+		setUmask(t, 0o022)
 		path := filepath.Join(t.TempDir(), "token")
-		require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
-		require.NoError(t, os.Chmod(path, 0644))
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
+		require.NoError(t, os.Chmod(path, 0600))
 		accessToken, _ := NewAccessToken(path)
 		require.NoError(t, accessToken.Write([]byte("new")))
 

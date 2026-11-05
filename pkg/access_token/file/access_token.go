@@ -76,14 +76,15 @@ func (token *AccessToken) write(
 // replaced: if the symlink chain loops (ELOOP) an error is returned and nothing
 // is changed, matching os.WriteFile.
 //
-// If path already exists as a regular file, its permission bits are kept, so
-// a file pre-created with a stricter mode (e.g. 0600) is not widened. For a
-// new file the mode is perm filtered by the umask, exactly as os.WriteFile. A
-// non-regular existing target (e.g. a device or fifo) keeps the os.WriteFile
-// behaviour and is written with perm. The rewrite
-// replaces the inode: hard links to the token file, ACLs and extended
-// attributes are not preserved, and the new file is owned by the user running
-// the client.
+// The new file is created with perm filtered by the umask, exactly as
+// os.WriteFile creates a new file. The mode of an existing file is NOT
+// preserved: os.WriteFile leaves it alone, but the rewrite replaces the file,
+// so a token file pre-created with another mode (e.g. 0600) is replaced by one
+// with perm filtered by the umask. This is a known difference, left out on
+// purpose to avoid adding behaviour; the token file is normally created by the
+// client on a fresh volume. The rewrite also replaces the inode: hard links to
+// the token file, ACLs and extended attributes are not preserved, and the new
+// file is owned by the user running the client.
 //
 // The temp file is deliberately not fsynced: the token is regenerated every
 // few minutes and normally lives on tmpfs, so durability across a crash is
@@ -103,12 +104,6 @@ func writeFileAtomic(
 	if err != nil {
 		return err
 	}
-	existing := false
-	if info, err := os.Stat(path); err == nil && info.Mode().IsRegular() {
-		existing = true
-		perm = info.Mode().Perm()
-	}
-
 	dir, base := filepath.Split(path)
 	if dir == "" {
 		dir = "."
@@ -128,13 +123,6 @@ func writeFileAtomic(
 	if _, err = tmp.Write(data); err != nil {
 		cleanup()
 		return err
-	}
-	if existing {
-		// Copy the mode exactly, regardless of the umask.
-		if err = tmp.Chmod(perm); err != nil {
-			cleanup()
-			return err
-		}
 	}
 	if err = tmp.Close(); err != nil {
 		os.Remove(tmpName)
