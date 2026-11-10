@@ -51,6 +51,7 @@ var envVariables = []string{
 	"CONJUR_CLIENT_CERT_RETRY_COUNT_LIMIT",
 	"CONJUR_HTTP_TIMEOUT",
 	"CONJUR_SSL_CERTIFICATE",
+	"CONJUR_TOKEN_ATOMIC_WRITE",
 	"CONJUR_TOKEN_TIMEOUT",
 	"CONTAINER_MODE",
 	"DEBUG",
@@ -107,4 +108,8 @@ func (config *Config) GetHTTPTimeout() time.Duration {
 
 func (config *Config) GetTokenTimeout() time.Duration {
 	return config.Common.TokenRefreshTimeout
+}
+
+func (config *Config) GetTokenAtomicWrite() bool {
+	return config.Common.TokenAtomicWrite
 }

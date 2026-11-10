@@ -1,7 +1,10 @@
 package authenticator
 
 import (
+	"os"
+	"path/filepath"
 	"reflect"
+	"syscall"
 	"testing"
 	"time"
 
@@ -192,4 +195,47 @@ func (u *unsupportedConfig) GetHTTPTimeout() time.Duration {
 
 func (u *unsupportedConfig) GetTokenTimeout() time.Duration {
 	return time.Minute
+}
+
+func (u *unsupportedConfig) GetTokenAtomicWrite() bool {
+	return false
+}
+
+// tokenFileConfig is a Configuration whose token file settings are adjustable.
+type tokenFileConfig struct {
+	unsupportedConfig
+	path   string
+	atomic bool
+}
+
+func (c *tokenFileConfig) GetTokenFilePath() string  { return c.path }
+func (c *tokenFileConfig) GetTokenAtomicWrite() bool { return c.atomic }
+
+func TestNewFileAccessTokenWriteMode(t *testing.T) {
+	inode := func(t *testing.T, path string) uint64 {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		return info.Sys().(*syscall.Stat_t).Ino
+	}
+
+	for _, tc := range []struct {
+		name               string
+		atomic             bool
+		sameInodeOnRewrite bool
+	}{
+		{"rewrites in place by default", false, true},
+		{"replaces the file when atomic writes are enabled", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "token")
+			token, err := newFileAccessToken(&tokenFileConfig{path: path, atomic: tc.atomic})
+			require.NoError(t, err)
+
+			require.NoError(t, token.Write([]byte("one")))
+			before := inode(t, path)
+			require.NoError(t, token.Write([]byte("two")))
+
+			assert.Equal(t, tc.sameInodeOnRewrite, before == inode(t, path))
+		})
+	}
 }
