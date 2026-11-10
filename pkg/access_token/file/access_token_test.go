@@ -171,6 +171,142 @@ func listDir(t *testing.T, dir string) []string {
 	return names
 }
 
+// Default (opt-out) mode must behave exactly like os.WriteFile.
+func TestAccessTokenFileInPlaceWrite(t *testing.T) {
+	t.Parallel()
+
+	inode := func(t *testing.T, path string) uint64 {
+		info, err := os.Stat(path)
+		require.NoError(t, err)
+		return info.Sys().(*syscall.Stat_t).Ino
+	}
+
+	t.Run("Rewrites the same inode", func(t *testing.T) {
+		t.Parallel()
+		path := filepath.Join(t.TempDir(), "token")
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("one")))
+		before := inode(t, path)
+		require.NoError(t, accessToken.Write([]byte("two")))
+
+		assert.Equal(t, before, inode(t, path))
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "two", string(data))
+	})
+
+	t.Run("Leaves no temp file and does not create one", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		accessToken, _ := NewAccessToken(filepath.Join(dir, "token"))
+		require.NoError(t, accessToken.Write([]byte("data")))
+		assert.Equal(t, []string{"token"}, listDir(t, dir))
+	})
+
+	t.Run("Works through a single-file style target without a writable directory", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("directory permissions are not enforced for root")
+		}
+		dir := t.TempDir()
+		path := filepath.Join(dir, "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
+		require.NoError(t, os.Chmod(dir, 0555))
+		t.Cleanup(func() { os.Chmod(dir, 0755) })
+
+		accessToken, _ := NewAccessToken(path)
+		require.NoError(t, accessToken.Write([]byte("new")))
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "new", string(data))
+	})
+
+	t.Run("Fails with CAKC003 when the file cannot be written", func(t *testing.T) {
+		t.Parallel()
+		if os.Geteuid() == 0 {
+			t.Skip("file permissions are not enforced for root")
+		}
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0444))
+
+		accessToken, _ := NewAccessToken(path)
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003)
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "old", string(data))
+	})
+
+	t.Run("Follows a symlink without replacing it", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		target := filepath.Join(dir, "target")
+		link := filepath.Join(dir, "link")
+		require.NoError(t, os.WriteFile(target, []byte("old"), 0644))
+		require.NoError(t, os.Symlink(target, link))
+
+		accessToken, _ := NewAccessToken(link)
+		require.NoError(t, accessToken.Write([]byte("new")))
+
+		info, err := os.Lstat(link)
+		require.NoError(t, err)
+		assert.NotZero(t, info.Mode()&os.ModeSymlink)
+		data, _ := os.ReadFile(target)
+		assert.Equal(t, "new", string(data))
+	})
+}
+
+func TestAccessTokenFileOptions(t *testing.T) {
+	t.Parallel()
+
+	t.Run("NewAccessToken without options keeps the in-place writer", func(t *testing.T) {
+		t.Parallel()
+		accessToken, err := NewAccessToken("token")
+		require.NoError(t, err)
+		assert.False(t, accessToken.atomic)
+	})
+
+	t.Run("WithAtomicWrite selects the atomic writer", func(t *testing.T) {
+		t.Parallel()
+		accessToken, err := NewAccessToken("token", WithAtomicWrite())
+		require.NoError(t, err)
+		assert.True(t, accessToken.atomic)
+	})
+}
+
+// Replacing a token file owned by someone else is allowed but must be visible.
+func TestAccessTokenFileTakeover(t *testing.T) {
+	t.Parallel()
+
+	run := func(t *testing.T, owner uint32) (warned bool) {
+		path := filepath.Join(t.TempDir(), "token")
+		require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
+		accessToken.fileOwner = func(string) (uint32, bool) { return owner, true }
+		accessToken.warn = func(string, ...interface{}) { warned = true }
+
+		require.NoError(t, accessToken.Write([]byte("new")))
+		data, _ := os.ReadFile(path)
+		assert.Equal(t, "new", string(data))
+		return warned
+	}
+
+	t.Run("Warns when the existing file is owned by another user", func(t *testing.T) {
+		t.Parallel()
+		assert.True(t, run(t, uint32(os.Geteuid())+1))
+	})
+
+	t.Run("Does not warn when the existing file is owned by the client", func(t *testing.T) {
+		t.Parallel()
+		assert.False(t, run(t, uint32(os.Geteuid())))
+	})
+
+	t.Run("Does not warn when there is no existing file", func(t *testing.T) {
+		t.Parallel()
+		warned := false
+		accessToken, _ := NewAccessToken(filepath.Join(t.TempDir(), "token"), WithAtomicWrite())
+		accessToken.warn = func(string, ...interface{}) { warned = true }
+		require.NoError(t, accessToken.Write([]byte("new")))
+		assert.False(t, warned)
+	})
+}
+
 func TestAccessTokenFileAtomicWrite(t *testing.T) {
 	t.Parallel()
 	t.Run("Concurrent readers never see empty, short or mixed content", func(t *testing.T) {
@@ -181,7 +317,7 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 		const minReads = 50
 		const readers = 4
 		path := filepath.Join(t.TempDir(), "token")
-		accessToken, _ := NewAccessToken(path)
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 		require.NoError(t, accessToken.Write(bytes.Repeat([]byte{'a'}, size)))
 
 		done := make(chan struct{})
@@ -241,13 +377,13 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		path := filepath.Join(dir, "token")
-		accessToken, _ := NewAccessToken(path)
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("old")))
 
 		fakeRename := func(oldpath, newpath string) error { return errors.New("boom") }
 
 		err := accessToken.write([]byte("new"), createTempFile, fakeRename)
-		assert.EqualError(t, err, log.CAKC003)
+		assert.EqualError(t, err, log.CAKC084)
 
 		data, err := os.ReadFile(path)
 		assert.NoError(t, err)
@@ -258,33 +394,33 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 	t.Run("No temp files are left after success", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
-		accessToken, _ := NewAccessToken(filepath.Join(dir, "token"))
+		accessToken, _ := NewAccessToken(filepath.Join(dir, "token"), WithAtomicWrite())
 		for i := 0; i < 3; i++ {
 			require.NoError(t, accessToken.Write([]byte{byte('a' + i)}))
 		}
 		assert.Equal(t, []string{"token"}, listDir(t, dir))
 	})
 
-	t.Run("Falls back to a direct write when rename is not possible", func(t *testing.T) {
+	t.Run("Does not fall back to a direct write when rename is not possible", func(t *testing.T) {
 		t.Parallel()
 		for _, errno := range []syscall.Errno{syscall.EBUSY, syscall.EXDEV, syscall.EPERM, syscall.EACCES} {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "token")
-			accessToken, _ := NewAccessToken(path)
+			accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 			require.NoError(t, accessToken.Write([]byte("old")))
 
 			fakeRename := func(oldpath, newpath string) error {
 				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
 			}
 
-			assert.NoError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), errno.Error())
+			assert.EqualError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), log.CAKC084, errno.Error())
 			data, _ := os.ReadFile(path)
-			assert.Equal(t, "new", string(data), errno.Error())
+			assert.Equal(t, "old", string(data), errno.Error())
 			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
 		}
 	})
 
-	t.Run("Falls back to a direct write when the directory is not writable", func(t *testing.T) {
+	t.Run("Does not fall back to a direct write when the directory is not writable", func(t *testing.T) {
 		t.Parallel()
 		if os.Geteuid() == 0 {
 			t.Skip("directory permissions are not enforced for root")
@@ -295,10 +431,10 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 		require.NoError(t, os.Chmod(dir, 0555))
 		t.Cleanup(func() { os.Chmod(dir, 0755) })
 
-		accessToken, _ := NewAccessToken(path)
-		assert.NoError(t, accessToken.Write([]byte("new")))
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC084)
 		data, _ := os.ReadFile(path)
-		assert.Equal(t, "new", string(data))
+		assert.Equal(t, "old", string(data))
 	})
 
 	t.Run("Replaces the symlink target and keeps the symlink", func(t *testing.T) {
@@ -309,7 +445,7 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 		require.NoError(t, os.WriteFile(target, []byte("old"), 0644))
 		require.NoError(t, os.Symlink(target, link))
 
-		accessToken, _ := NewAccessToken(link)
+		accessToken, _ := NewAccessToken(link, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("new")))
 
 		fi, err := os.Lstat(link)
@@ -322,14 +458,13 @@ func TestAccessTokenFileAtomicWrite(t *testing.T) {
 
 func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 	t.Parallel()
-	t.Run("Keeps the mode of an existing file when falling back to a direct write", func(t *testing.T) {
+	t.Run("In-place mode keeps the mode of an existing file", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "token")
 		require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
-		fakeRename := func(oldpath, newpath string) error { return syscall.EXDEV }
 
 		accessToken, _ := NewAccessToken(path)
-		require.NoError(t, accessToken.write([]byte("new"), createTempFile, fakeRename))
+		require.NoError(t, accessToken.Write([]byte("new")))
 
 		info, err := os.Stat(path)
 		require.NoError(t, err)
@@ -343,7 +478,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		link := filepath.Join(dir, "link")
 		require.NoError(t, os.Symlink(target, link))
 
-		accessToken, _ := NewAccessToken(link)
+		accessToken, _ := NewAccessToken(link, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("new")))
 
 		fi, err := os.Lstat(link)
@@ -361,7 +496,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		link := filepath.Join(dir, "link")
 		require.NoError(t, os.Symlink("target", link))
 
-		accessToken, _ := NewAccessToken(link)
+		accessToken, _ := NewAccessToken(link, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("new")))
 
 		fi, err := os.Lstat(link)
@@ -379,7 +514,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		link := filepath.Join(dir, "link")
 		require.NoError(t, os.Symlink("target", link))
 
-		accessToken, _ := NewAccessToken(link)
+		accessToken, _ := NewAccessToken(link, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("new")))
 
 		fi, err := os.Lstat(link)
@@ -396,8 +531,8 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		require.NoError(t, os.Symlink(b, a))
 		require.NoError(t, os.Symlink(a, b))
 
-		accessToken, _ := NewAccessToken(a)
-		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC003)
+		accessToken, _ := NewAccessToken(a, WithAtomicWrite())
+		assert.EqualError(t, accessToken.Write([]byte("new")), log.CAKC084)
 		for _, p := range []string{a, b} {
 			fi, err := os.Lstat(p)
 			require.NoError(t, err)
@@ -417,41 +552,28 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		assert.True(t, errors.Is(err, syscall.ELOOP))
 	})
 
-	t.Run("Falls back to a direct write when the temp file cannot be created", func(t *testing.T) {
+	t.Run("Does not fall back to a direct write when the temp file cannot be created", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		path := filepath.Join(dir, "token")
-		accessToken, _ := NewAccessToken(path)
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("old")))
 
 		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
 			return nil, &os.PathError{Op: "open", Path: dir, Err: syscall.EACCES}
 		}
 
-		require.NoError(t, accessToken.write([]byte("new"), fakeCreateTemp, os.Rename))
+		assert.EqualError(t, accessToken.write([]byte("new"), fakeCreateTemp, os.Rename), log.CAKC084)
 		data, _ := os.ReadFile(path)
-		assert.Equal(t, "new", string(data))
+		assert.Equal(t, "old", string(data))
 		assert.Equal(t, []string{"token"}, listDir(t, dir))
-	})
-
-	t.Run("Returns an error when the fallback write itself fails", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		path := filepath.Join(dir, "token")
-		require.NoError(t, os.Mkdir(path, 0755)) // a directory cannot be written as a file
-		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
-			return nil, errors.New("no temp files")
-		}
-
-		accessToken, _ := NewAccessToken(path)
-		assert.EqualError(t, accessToken.write([]byte("new"), fakeCreateTemp, os.Rename), log.CAKC003)
 	})
 
 	t.Run("Removes the temp file and keeps the old content when writing the temp file fails", func(t *testing.T) {
 		t.Parallel()
 		dir := t.TempDir()
 		path := filepath.Join(dir, "token")
-		accessToken, _ := NewAccessToken(path)
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("old")))
 
 		fakeCreateTemp := func(dir, pattern string, perm os.FileMode) (*os.File, error) {
@@ -463,7 +585,7 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 			return f, nil
 		}
 
-		assert.EqualError(t, accessToken.write([]byte("new"), fakeCreateTemp, os.Rename), log.CAKC003)
+		assert.EqualError(t, accessToken.write([]byte("new"), fakeCreateTemp, os.Rename), log.CAKC084)
 		data, _ := os.ReadFile(path)
 		assert.Equal(t, "old", string(data))
 		assert.Equal(t, []string{"token"}, listDir(t, dir))
@@ -474,14 +596,14 @@ func TestAccessTokenFileAtomicWriteEdgeCases(t *testing.T) {
 		for _, errno := range []syscall.Errno{syscall.ENOSPC, syscall.EROFS, syscall.EISDIR} {
 			dir := t.TempDir()
 			path := filepath.Join(dir, "token")
-			accessToken, _ := NewAccessToken(path)
+			accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 			require.NoError(t, os.WriteFile(path, []byte("old"), 0644))
 
 			fakeRename := func(oldpath, newpath string) error {
 				return &os.LinkError{Op: "rename", Old: oldpath, New: newpath, Err: errno}
 			}
 
-			assert.EqualError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), log.CAKC003, errno.Error())
+			assert.EqualError(t, accessToken.write([]byte("new"), createTempFile, fakeRename), log.CAKC084, errno.Error())
 			data, _ := os.ReadFile(path)
 			assert.Equal(t, "old", string(data), errno.Error())
 			assert.Equal(t, []string{"token"}, listDir(t, dir), errno.Error())
@@ -498,7 +620,7 @@ func TestAccessTokenFileBareFilename(t *testing.T) {
 		require.NoError(t, os.Chdir(dir))
 		t.Cleanup(func() { os.Chdir(wd) })
 
-		accessToken, _ := NewAccessToken("token")
+		accessToken, _ := NewAccessToken("token", WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("data")))
 
 		data, err := os.ReadFile(filepath.Join(dir, "token"))
@@ -529,7 +651,7 @@ func TestAccessTokenFileUmask(t *testing.T) {
 		t.Run("New file: "+tc.name, func(t *testing.T) {
 			setUmask(t, tc.umask)
 			path := filepath.Join(t.TempDir(), "token")
-			accessToken, _ := NewAccessToken(path)
+			accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 			require.NoError(t, accessToken.Write([]byte("data")))
 
 			info, err := os.Stat(path)
@@ -545,7 +667,7 @@ func TestAccessTokenFileUmask(t *testing.T) {
 		path := filepath.Join(t.TempDir(), "token")
 		require.NoError(t, os.WriteFile(path, []byte("old"), 0600))
 		require.NoError(t, os.Chmod(path, 0600))
-		accessToken, _ := NewAccessToken(path)
+		accessToken, _ := NewAccessToken(path, WithAtomicWrite())
 		require.NoError(t, accessToken.Write([]byte("new")))
 
 		info, err := os.Stat(path)

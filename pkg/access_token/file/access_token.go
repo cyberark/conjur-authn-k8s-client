@@ -1,7 +1,6 @@
 package file
 
 import (
-	"errors"
 	"math/rand/v2"
 	"os"
 	"path/filepath"
@@ -14,13 +13,42 @@ import (
 type AccessToken struct {
 	Data     []byte
 	FilePath string
+
+	// atomic selects the temp file + rename writer instead of the in-place one.
+	atomic bool
+	// fileOwner and warn are seams for tests.
+	fileOwner func(path string) (uid uint32, ok bool)
+	warn      func(message string, args ...interface{})
 }
 
-func NewAccessToken(filePath string) (*AccessToken, error) {
-	return &AccessToken{
-		Data:     nil,
-		FilePath: filePath,
-	}, nil
+// Option configures an AccessToken.
+type Option func(*AccessToken)
+
+// WithAtomicWrite makes Write replace the token file atomically (temp file in
+// the same directory + rename), so concurrent readers never see an empty or
+// partial token. Without it, Write rewrites the file in place like os.WriteFile.
+//
+// Atomic writes replace the file's inode. A reader that holds the file open, or
+// mounts only that file (e.g. a Kubernetes subPath), keeps seeing the old file.
+// There is no fallback to an in-place write: if the atomic write is not
+// possible, Write returns an error (CAKC084).
+func WithAtomicWrite() Option {
+	return func(token *AccessToken) {
+		token.atomic = true
+	}
+}
+
+func NewAccessToken(filePath string, opts ...Option) (*AccessToken, error) {
+	token := &AccessToken{
+		Data:      nil,
+		FilePath:  filePath,
+		fileOwner: fileOwner,
+		warn:      log.Warn,
+	}
+	for _, opt := range opts {
+		opt(token)
+	}
+	return token, nil
 }
 
 func (token AccessToken) Read() ([]byte, error) {
@@ -58,10 +86,17 @@ func (token *AccessToken) write(
 		}
 	}
 
-	err := writeFileAtomic(token.FilePath, token.Data, 0644, createTemp, renameFile)
-	if err != nil {
+	if !token.atomic {
+		if err := os.WriteFile(token.FilePath, token.Data, 0644); err != nil {
+			// Do not specify the file path in the error message for security reasons
+			return log.RecordedError(log.CAKC003)
+		}
+		return nil
+	}
+
+	if err := token.writeFileAtomic(token.Data, 0644, createTemp, renameFile); err != nil {
 		// Do not specify the file path in the error message for security reasons
-		return log.RecordedError(log.CAKC003)
+		return log.RecordedError(log.CAKC084)
 	}
 
 	return nil
@@ -90,19 +125,24 @@ func (token *AccessToken) write(
 // few minutes and normally lives on tmpfs, so durability across a crash is
 // not needed.
 //
-// If the atomic path cannot be used (the directory is not writable, or rename
-// onto the path is not possible, e.g. a single-file subPath volume mount), it
-// falls back to a plain, non-atomic os.WriteFile.
-func writeFileAtomic(
-	path string,
+// There is no fallback to a direct write: if the directory is not writable, or
+// rename onto the path is not possible (e.g. a single-file subPath volume
+// mount), the error is returned and the existing file is left untouched.
+//
+// Replacing an existing file owned by another user is allowed, but logged as a
+// warning (CAKC085).
+func (token *AccessToken) writeFileAtomic(
 	data []byte,
 	perm os.FileMode,
 	createTemp func(dir, pattern string, perm os.FileMode) (*os.File, error),
 	renameFile func(oldpath, newpath string) error,
 ) error {
-	path, err := resolveSymlink(path)
+	path, err := resolveSymlink(token.FilePath)
 	if err != nil {
 		return err
+	}
+	if uid, ok := token.fileOwner(path); ok && uid != uint32(os.Geteuid()) {
+		token.warn(log.CAKC085)
 	}
 	dir, base := filepath.Split(path)
 	if dir == "" {
@@ -110,8 +150,7 @@ func writeFileAtomic(
 	}
 	tmp, err := createTemp(dir, "."+base+".tmp-", perm)
 	if err != nil {
-		log.Debug(log.CAKC084)
-		return os.WriteFile(path, data, perm)
+		return err
 	}
 	tmpName := tmp.Name()
 
@@ -131,11 +170,6 @@ func writeFileAtomic(
 
 	if err = renameFile(tmpName, path); err != nil {
 		os.Remove(tmpName)
-		if errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EXDEV) ||
-			errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
-			log.Debug(log.CAKC084)
-			return os.WriteFile(path, data, perm)
-		}
 		return err
 	}
 
