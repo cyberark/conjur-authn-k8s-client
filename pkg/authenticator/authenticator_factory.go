@@ -12,11 +12,21 @@ import (
 
 // NewAuthenticator creates an instance of the Authenticator interface based on configured authenticator type.
 func NewAuthenticator(conf config.Configuration) (Authenticator, error) {
-	accessToken, error := file.NewAccessToken(conf.GetTokenFilePath())
+	accessToken, error := newFileAccessToken(conf)
 	if error != nil {
 		return nil, error
 	}
 	return getAuthenticator(conf, accessToken)
+}
+
+// newFileAccessToken creates the token file writer, replacing the file
+// atomically only if the configuration asks for it.
+func newFileAccessToken(conf config.Configuration) (*file.AccessToken, error) {
+	opts := []file.Option{}
+	if conf.GetTokenAtomicWrite() {
+		opts = append(opts, file.WithAtomicWrite())
+	}
+	return file.NewAccessToken(conf.GetTokenFilePath(), opts...)
 }
 
 // NewAuthenticatorWithAccessToken creates an instance of the Authenticator interface based on configured authenticator type

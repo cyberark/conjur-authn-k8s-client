@@ -25,6 +25,16 @@ func validInt(key, value string) error {
 	return nil
 }
 
+func validBool(key, value string) error {
+	if value == "" {
+		return nil
+	}
+	if _, err := strconv.ParseBool(value); err != nil {
+		return fmt.Errorf(log.CAKC060, key, value)
+	}
+	return nil
+}
+
 func validUsername(key, value string) error {
 	if len(value) == 0 {
 		return nil
@@ -43,6 +53,8 @@ func ValidateSetting(key string, value string) error {
 		return validTimeout(key, value)
 	case "CONJUR_TOKEN_TIMEOUT":
 		return validTimeout(key, value)
+	case "CONJUR_TOKEN_ATOMIC_WRITE":
+		return validBool(key, value)
 	case "JWT_TOKEN_PATH":
 		return validatePath(value)
 	default:

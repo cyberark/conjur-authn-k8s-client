@@ -44,6 +44,8 @@ questions, please contact us on [Discourse](https://discuss.cyberarkcommons.org/
 - `CONJUR_TOKEN_TIMEOUT`: Timeout for fetching a new token (defaults to 6 minutes).
                           In most cases, this variable should not be modified. The value should be in a
                           format that can be parsed with [time.ParseDuration](https://golang.org/pkg/time/#ParseDuration) (e.g "6m0s")
+- `CONJUR_TOKEN_ATOMIC_WRITE`: Set to `true` to replace the access token file atomically (defaults to `false`,
+                               which rewrites the file in place). See [Atomic token writes](#atomic-token-writes).
 
 Flow:
 
@@ -53,8 +55,26 @@ The client's process logs its flow to `stdout` and `stderr`.
 
 1. Client goes through login by presenting certificate signing request (CSR) -> Server (authn-k8s or authn-jwt running inside Secrets Manager) injects signed client certificate out of band into requesting pod
 1. Client picks up signed client certificate, deletes it from disk and uses to authenticator via mutual TLS -> Server responds with auth token (retrieved via authn-local) encrypted with the public key of the client.
-1. Client decrypts the auth token and writes it to to the shared memory volume (`/run/conjur/access-token`)
+1. Client decrypts the auth token and writes it to to the shared memory volume (`/run/conjur/access-token`). By default the file is rewritten in place, so a reader that opens it mid-write can briefly see an empty or partial token. See [Atomic token writes](#atomic-token-writes) to avoid that.
 1. Client proceeds to authenticate time and time again
+
+## Atomic token writes
+
+Set `CONJUR_TOKEN_ATOMIC_WRITE=true` (Go callers: `file.NewAccessToken(path, file.WithAtomicWrite())`) so the
+access token file is written to a temp file in the same directory and renamed over the token file. Readers then
+see either the old or the new token, never an empty or partial one.
+
+Requirements and behaviour:
+- The token directory must be writable by the client. There is **no fallback** to an in-place write: if the atomic
+  write is not possible the client logs `CAKC084` and retries.
+- Mount the token **directory** (e.g. `/run/conjur`) in reader containers. Do not mount only the token file via
+  `subPath`: the rename gives the file a new inode, so such a reader keeps seeing the old token and fails once it
+  expires. A `subPath` mount of the token file in the client container also makes the atomic write fail.
+- Readers must open the file by path on each read, not hold it open.
+- The new file respects the umask and is owned by the user running the client. The mode of an existing file, hard
+  links, ACLs and extended attributes are not preserved. If an existing token file owned by another user is
+  replaced, the client logs a warning (`CAKC085`).
+- Leave readers that cannot meet these requirements on the default in-place write.
 
 ## Running Authenticator Client with a Non-Default User ID in Kubernetes
 

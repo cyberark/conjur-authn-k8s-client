@@ -50,36 +50,38 @@ func TestGatherSettings(t *testing.T) {
 			description: "functions are ordered by priority: first function overrides second, which overrides third",
 			annotFunc:   fromAnnotations,
 			expected: config.AuthnSettings{
-				"JWT_TOKEN_PATH":          "good_jwt.token",
-				"CONJUR_AUTHN_LOGIN":      "",
-				"CONJUR_ACCOUNT":          "testAccount",
-				"CONJUR_AUTHN_URL":        "authn-jwt",
-				"CONJUR_CERT_FILE":        "testSSLCertFile.txt",
-				"CONJUR_SSL_CERTIFICATE":  "testSSLCert",
-				"CONTAINER_MODE":          "init",  // provided by annotation
-				"LOG_LEVEL":               "debug", // provided by annotation
-				"DEBUG":                   "",
-				"CONJUR_AUTHN_TOKEN_FILE": jwt.DefaultTokenFilePath,
-				"CONJUR_HTTP_TIMEOUT":     jwt.DefaultHTTPTimeout,
-				"CONJUR_TOKEN_TIMEOUT":    jwt.DefaultTokenRefreshTimeout,
+				"JWT_TOKEN_PATH":            "good_jwt.token",
+				"CONJUR_AUTHN_LOGIN":        "",
+				"CONJUR_ACCOUNT":            "testAccount",
+				"CONJUR_AUTHN_URL":          "authn-jwt",
+				"CONJUR_CERT_FILE":          "testSSLCertFile.txt",
+				"CONJUR_SSL_CERTIFICATE":    "testSSLCert",
+				"CONTAINER_MODE":            "init",  // provided by annotation
+				"LOG_LEVEL":                 "debug", // provided by annotation
+				"DEBUG":                     "",
+				"CONJUR_AUTHN_TOKEN_FILE":   jwt.DefaultTokenFilePath,
+				"CONJUR_HTTP_TIMEOUT":       jwt.DefaultHTTPTimeout,
+				"CONJUR_TOKEN_ATOMIC_WRITE": "",
+				"CONJUR_TOKEN_TIMEOUT":      jwt.DefaultTokenRefreshTimeout,
 			},
 		},
 		{
 			description: "if the first getter function returns empty strings, fallback to the next functions, and eventually an empty string",
 			annotFunc:   emptyAnnotations,
 			expected: config.AuthnSettings{
-				"JWT_TOKEN_PATH":          "good_jwt.token",
-				"CONJUR_AUTHN_LOGIN":      "",
-				"CONJUR_AUTHN_URL":        "authn-jwt",
-				"CONJUR_ACCOUNT":          "testAccount",
-				"CONJUR_CERT_FILE":        "testSSLCertFile.txt",
-				"CONJUR_SSL_CERTIFICATE":  "testSSLCert",
-				"LOG_LEVEL":               "",
-				"DEBUG":                   "",
-				"CONTAINER_MODE":          "",
-				"CONJUR_AUTHN_TOKEN_FILE": jwt.DefaultTokenFilePath,
-				"CONJUR_HTTP_TIMEOUT":     jwt.DefaultHTTPTimeout,
-				"CONJUR_TOKEN_TIMEOUT":    jwt.DefaultTokenRefreshTimeout,
+				"JWT_TOKEN_PATH":            "good_jwt.token",
+				"CONJUR_AUTHN_LOGIN":        "",
+				"CONJUR_AUTHN_URL":          "authn-jwt",
+				"CONJUR_ACCOUNT":            "testAccount",
+				"CONJUR_CERT_FILE":          "testSSLCertFile.txt",
+				"CONJUR_SSL_CERTIFICATE":    "testSSLCert",
+				"LOG_LEVEL":                 "",
+				"DEBUG":                     "",
+				"CONTAINER_MODE":            "",
+				"CONJUR_AUTHN_TOKEN_FILE":   jwt.DefaultTokenFilePath,
+				"CONJUR_HTTP_TIMEOUT":       jwt.DefaultHTTPTimeout,
+				"CONJUR_TOKEN_ATOMIC_WRITE": "",
+				"CONJUR_TOKEN_TIMEOUT":      jwt.DefaultTokenRefreshTimeout,
 			},
 		},
 	}
@@ -210,6 +212,47 @@ func TestHTTPTimeoutConfiguration(t *testing.T) {
 			}
 
 			unsetEnv(env)
+		})
+	}
+}
+
+func TestTokenAtomicWriteConfiguration(t *testing.T) {
+	testCases := []struct {
+		description   string
+		value         string
+		expectedError bool
+		expected      bool
+	}{
+		{description: "disabled when not set", value: "", expected: false},
+		{description: "enabled with true", value: "true", expected: true},
+		{description: "enabled with 1", value: "1", expected: true},
+		{description: "disabled with false", value: "false", expected: false},
+		{description: "invalid value returns error", value: "yes-please", expectedError: true},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.description, func(t *testing.T) {
+			env := map[string]string{
+				"JWT_TOKEN_PATH":         "good_jwt.token",
+				"CONJUR_AUTHN_URL":       "authn-jwt",
+				"CONJUR_ACCOUNT":         "testAccount",
+				"CONJUR_SSL_CERTIFICATE": "samplecert",
+			}
+			if tc.value != "" {
+				env["CONJUR_TOKEN_ATOMIC_WRITE"] = tc.value
+			}
+			setEnv(env)
+			defer unsetEnv(env)
+
+			cfg, err := config.ConfigFromEnv(successfulMockReadFile)
+
+			if tc.expectedError {
+				assert.Nil(t, cfg)
+				assert.NotNil(t, err)
+			} else {
+				assert.Nil(t, err)
+				assert.Equal(t, tc.expected, cfg.GetTokenAtomicWrite())
+			}
 		})
 	}
 }

@@ -14,4 +14,7 @@ type Configuration interface {
 	GetTokenFilePath() string
 	GetHTTPTimeout() time.Duration
 	GetTokenTimeout() time.Duration
+	// GetTokenAtomicWrite reports whether the access token file is replaced
+	// atomically (temp file + rename) instead of being rewritten in place.
+	GetTokenAtomicWrite() bool
 }

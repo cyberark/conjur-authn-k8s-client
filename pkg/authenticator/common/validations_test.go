@@ -2,6 +2,7 @@ package common
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/cyberark/conjur-authn-k8s-client/pkg/log"
@@ -85,5 +86,17 @@ func TestReadSSLCert(t *testing.T) {
 				assert.Equal(t, tc.expectedCert, cert)
 			}
 		})
+	}
+}
+
+func TestValidateTokenAtomicWrite(t *testing.T) {
+	for _, value := range []string{"", "true", "false", "1", "0", "T", "F"} {
+		assert.NoError(t, ValidateSetting("CONJUR_TOKEN_ATOMIC_WRITE", value), value)
+	}
+	for _, value := range []string{"yes", "on", "enabled", "2"} {
+		assert.EqualError(t,
+			ValidateSetting("CONJUR_TOKEN_ATOMIC_WRITE", value),
+			fmt.Sprintf(log.CAKC060, "CONJUR_TOKEN_ATOMIC_WRITE", value),
+			value)
 	}
 }

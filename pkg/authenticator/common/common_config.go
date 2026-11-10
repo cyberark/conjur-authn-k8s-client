@@ -15,6 +15,7 @@ type Config struct {
 	ContainerMode             string
 	HTTPTimeout               time.Duration
 	SSLCertificate            []byte
+	TokenAtomicWrite          bool
 	TokenFilePath             string
 	TokenRefreshTimeout       time.Duration
 	URL                       string
@@ -50,6 +51,9 @@ func (config *Config) LoadConfig(settings map[string]string) {
 		case "CONJUR_HTTP_TIMEOUT":
 			timeout, _ := durationFromString(key, value)
 			config.HTTPTimeout = timeout
+		case "CONJUR_TOKEN_ATOMIC_WRITE":
+			atomic, _ := strconv.ParseBool(value)
+			config.TokenAtomicWrite = atomic
 		case "CONJUR_TOKEN_TIMEOUT":
 			timeout, _ := durationFromString(key, value)
 			config.TokenRefreshTimeout = timeout
