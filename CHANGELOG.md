@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Nothing should go in this section, please add to the latest unreleased version (and update the corresponding date), or add a new version.
 
-## [0.27.1] - 2026-11-05
+## [0.28.0] - 2026-11-11
 
 ### Security
 - Upgraded Go to 1.27.3.
@@ -21,7 +21,11 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 - Upgraded system packages in `bin/test-workflow/Dockerfile` to address vulnerabilities in `libxml2`, `libattr1`, `libacl1`, `libsqlite3-0`, `perl`/`libperl5.40`, `zlib1g`, `libcups2t64`, `libglib2.0-0t64`, and `openjdk-21-jdk-headless`.
 
 ### Added
-- Opt-in atomic writes of the access token file: set `CONJUR_TOKEN_ATOMIC_WRITE=true`, or pass `file.WithAtomicWrite()` to `file.NewAccessToken` when using the Go packages. The file is then replaced with a temp file + rename in the same directory, so readers never see a partially written token. The default is unchanged: the file is rewritten in place. There is no fallback to an in-place write: if the atomic write is not possible (the token directory is not writable, or the token file is a single-file volume mount such as a Kubernetes `subPath`), the write fails with `CAKC084` and is retried. Replacing a token file owned by another user is allowed and logged as a warning (`CAKC085`). Atomic writes replace the file: new files respect the umask, the mode of an existing file is not preserved, the new file is owned by the user running the client, hard links, ACLs and extended attributes are not preserved, and a symlink to the token file is followed and left in place. Readers must open the token file by path or mount its directory: a reader that holds the file open, or mounts only that file (e.g. a `subPath`), keeps seeing the old file after a rewrite. CNJR-15661
+- Opt-in atomic writes of the access token file. Set `CONJUR_TOKEN_ATOMIC_WRITE=true`,
+  or pass `file.WithAtomicWrite()` to `file.NewAccessToken` when using the Go
+  packages. Protects applications that depend on the Authenticator Client running
+  as a sidecar from receiving a partially written token file. Default behavior
+  is unchanged; token files are rewritten in place. CNJR-15661
 - `GetTokenAtomicWrite() bool` was added to the `config.Configuration` interface; code outside this repository that implements the interface must add it.
 
 ### Changed
