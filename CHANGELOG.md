@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.
 ### Changed
 - Nothing should go in this section, please add to the latest unreleased version (and update the corresponding date), or add a new version.
 
+## [0.29.0] - 2026-11-30
+
+### Security
+- Upgraded Go to 1.27.4.
+- Raised `replace` pins to the latest versions: `github.com/go-jose/go-jose/v4` v4.1.9, `github.com/klauspost/compress` v1.20.5, `github.com/labstack/echo/v4` v4.16.6, `golang.org/x/crypto` v0.59.0, `golang.org/x/net` v0.63.0.
+
+### Changed
+- Bumped all Go module dependencies to latest (e.g. OpenTelemetry v1.47.0, gRPC v1.85.0, go-spiffe v2.10.0).
+
 ## [0.28.0] - 2026-11-11
 
 ### Security
